@@ -58,6 +58,24 @@ WER gap closes at 150 dpi, or the deployment corpus standardizes on
 >= 300 dpi scans. The vendored stack is upgraded to 0.9.0 + 10 hardening
 families regardless (that work is independent of which engine is default).
 
+### HTML ingestion ruling (plan 20261108-003, 2026-12-08)
+
+**Hierarchy comes from the blocks; chunk size only decides where JSONL
+records are cut.** The HTML reader maps the DOM (`h1..h6`, list nesting,
+tables) onto the flat `Document` AST; `to_context_chunks` then cuts at
+heading boundaries (a heading starts a record only when the current one
+has a body, so empty sections merge upward) and repeats each record's
+`heading_path` when a section is larger than the target. Never split a
+block; block ranges never overlap.
+
+**Mark-offset invariant:** `InlineMark` offsets are CHAR offsets into the
+block's clean text. `document_ast::shift_marks` SUBTRACTS (it is for a
+`trim_start`); rebasing onto a concatenated buffer must ADD the base
+offset. Using it backwards silently dropped marks (plan 003 review).
+
+**HTML is read leniently, never as XML:** the tokenizer emits a balanced
+stream (implicit closes synthesized) so consumers keep a plain stack.
+
 
 Verbatim human decisions for this feature. Specs touching these quote them.
 

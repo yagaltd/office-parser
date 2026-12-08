@@ -2,7 +2,7 @@
 
 > Plan ID: 20261108-003
 > Created: 2026-11-09
-> Status: REVIEWED (PASS) — awaiting SHIP approval
+> Status: DONE (shipped 2026-12-08 — 4/4 tasks reviewed PASS; archive 20261108-003-html-reader)
 
 ## Lifecycle
 - Plan ID assigned per archive count: 2 done entries + 0 superseded + 1 = **003**. Never reused.
