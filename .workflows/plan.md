@@ -2,7 +2,7 @@
 
 > Plan ID: 20261108-003
 > Created: 2026-11-09
-> Status: PENDING
+> Status: REVIEWED (PASS) — awaiting SHIP approval
 
 ## Lifecycle
 - Plan ID assigned per archive count: 2 done entries + 0 superseded + 1 = **003**. Never reused.
@@ -85,7 +85,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html --test html_reader tokenizer && cargo check --no-default-features --features html`
 - context: no changes
 - ok:true
-- **Status**: 🔨 IN PROGRESS (gate green: 8/8 `html_reader`, 101/0 `--features html`, 0 new-code clippy findings, `--no-default-features --features html` compiles, stub test 2/2; verdict pending)
+- **Status**: REVIEWED PASS (T1: 19/19 html_reader incl. review regressions; plan review .workflows/reviews/plan-review.md)
 
 ### TASK 2 (🔴): HTML → Document block builder
 - **Agent**: worker
@@ -106,7 +106,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html,epub --test html_reader blocks && cargo test --features epub`
 - context: updated
 - ok:true
-- **Status**: 🔨 IN PROGRESS (gate green: 106/0 `--features html`, 0 new-code clippy findings; verdict pending)
+- **Status**: REVIEWED PASS (plan review .workflows/reviews/plan-review.md)
 - **Scope note**: the EPUB delegation was deferred (recorded in the spec's Amendments): EPUB resolves
   images against the zip + manifest and carries per-spine state; sharing the builder needs an
   image-resolver API designed against both callers, which re-baselines a working reader for no user
@@ -129,7 +129,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html --test html_reader jsonl && cargo test --features html --test jsonl_chunks`
 - context: no changes
 - ok:true
-- **Status**: 🔨 IN PROGRESS (gate green: 5/5 `jsonl_chunks`, CLI jsonl verified on the article fixture; verdict pending)
+- **Status**: REVIEWED PASS (6/6 jsonl_chunks; plan review .workflows/reviews/plan-review.md)
 
 ### TASK 4 (⚪): Fixtures + docs sweep
 - **Agent**: worker
@@ -142,7 +142,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html && cargo fmt --all --check`
 - context: updated
 - ok:true
-- **Status**: 🔨 IN PROGRESS (gate green: 111/0 `--features html`, fmt clean, 0 new-code clippy findings in the new files; verdict pending)
+- **Status**: REVIEWED PASS (docs swept; plan review .workflows/reviews/plan-review.md)
 
 ## Contracts (generated after approval)
 | Task | Contract File | Scenarios |
