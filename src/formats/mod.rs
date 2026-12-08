@@ -429,6 +429,17 @@ pub mod xml {
     }
 }
 
+#[cfg(feature = "html")]
+pub mod html;
+#[cfg(not(feature = "html"))]
+pub mod html {
+    /// # Errors
+    /// Always `FeatureDisabled("html")`.
+    pub fn parse(_bytes: &[u8]) -> crate::Result<crate::Document> {
+        Err(crate::Error::FeatureDisabled("html"))
+    }
+}
+
 #[cfg(feature = "epub")]
 pub mod epub;
 #[cfg(not(feature = "epub"))]

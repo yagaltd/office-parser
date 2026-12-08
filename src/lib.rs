@@ -50,6 +50,7 @@ impl Error {
             | crate::Format::Pptx
             | crate::Format::Odp
             | crate::Format::Epub
+            | crate::Format::Html
             | crate::Format::Xmind
             | crate::Format::Mmap => {
                 let msg = err.to_string();
@@ -96,6 +97,7 @@ pub fn parse_as(bytes: &[u8], format: Format) -> Result<Document> {
         Format::Toml => toml::parse(bytes),
         Format::Xml => xml::parse(bytes),
         Format::Epub => epub::parse(bytes),
+        Format::Html => html::parse(bytes),
         Format::Xmind => xmind::parse(bytes),
         Format::Mmap => mmap::parse(bytes),
     }
@@ -264,6 +266,18 @@ pub mod xml {
     use super::{Document, Result};
     pub fn parse(bytes: &[u8]) -> Result<Document> {
         crate::formats::xml::parse(bytes)
+    }
+}
+
+pub mod html {
+    use super::{Document, Result};
+    /// Reads HTML into a [`Document`].
+    ///
+    /// # Errors
+    /// Returns an error for non-UTF-8 input and for `FeatureDisabled` when
+    /// the `html` feature is off.
+    pub fn parse(bytes: &[u8]) -> Result<Document> {
+        crate::formats::html::parse(bytes)
     }
 }
 

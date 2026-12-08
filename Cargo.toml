@@ -87,6 +87,7 @@ default = [
     "pdf",
     "rtf",
     "epub",
+    "html",
     "json",
     "yaml",
     "toml",
@@ -104,6 +105,7 @@ yaml = ["dep:serde_yaml"]
 toml = ["dep:toml"]
 xml = ["dep:quick-xml"]
 epub = ["dep:zip", "dep:quick-xml"]
+html = []
 
 # Spreadsheets
 xlsx = ["dep:calamine", "dep:zip", "dep:quick-xml"]
