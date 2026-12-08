@@ -205,3 +205,184 @@ fn html_feature_disabled_is_an_error() {
     let err = office_parser::html::parse(b"<p>x</p>").expect_err("disabled");
     assert!(matches!(err, office_parser::Error::FeatureDisabled("html")));
 }
+
+// ---------------------------------------------------------------------------
+// TASK 2 contract (`task-html-blocks.spec`): the block builder.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_map_structure() {
+    use office_parser::document_ast::{Block, MarkKind};
+    let html = r#"<h1>A</h1><h2>B</h2><p>text</p>
+        <ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>
+        <table><tr><th>H</th></tr><tr><td colspan="2">C</td></tr></table>
+        <a href="https://e.example">top link</a>"#;
+    let doc = office_parser::html::parse(html.as_bytes()).expect("parse");
+
+    let levels: Vec<u8> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Heading { level, .. } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(levels, [1, 2]);
+
+    let list = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::List { ordered, items, .. } => Some((*ordered, items.clone())),
+            _ => None,
+        })
+        .expect("list block");
+    let (ordered, items) = list;
+    assert!(!ordered);
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.level, i.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(0, "one"), (1, "nested"), (0, "two")]
+    );
+
+    let table = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .expect("table block");
+    assert_eq!(table.len(), 2);
+    assert_eq!(table[0][0].text, "H");
+    assert_eq!(table[1][0].text, "C");
+    assert_eq!(table[1][0].colspan, 2);
+
+    let link = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Link { url, text, .. } => Some((url.clone(), text.clone())),
+            _ => None,
+        })
+        .expect("top-level link block");
+    assert_eq!(link.0, "https://e.example");
+    assert_eq!(link.1.as_deref(), Some("top link"));
+    let _ = MarkKind::Bold; // marks are covered by the next test
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_inline_marks_carry_clean_offsets() {
+    use office_parser::document_ast::{Block, MarkKind};
+    let doc = office_parser::html::parse(b"a <b>bold</b> and <i>italic <code>code</code></i>")
+        .expect("parse");
+    let (text, marks) = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph { text, marks, .. } => Some((text.clone(), marks.clone())),
+            _ => None,
+        })
+        .expect("paragraph");
+    assert_eq!(text, "a bold and italic code");
+    let spans: Vec<(String, usize, usize)> = marks
+        .iter()
+        .map(|m| {
+            let k = match &m.kind {
+                MarkKind::Bold => "bold".to_string(),
+                MarkKind::Italic => "italic".to_string(),
+                MarkKind::Code => "code".to_string(),
+                MarkKind::Strikethrough => "strike".to_string(),
+                MarkKind::Link { .. } => "link".to_string(),
+            };
+            (k, m.start, m.end)
+        })
+        .collect();
+    assert!(spans.contains(&("bold".into(), 2, 6)), "{spans:?}");
+    assert!(spans.contains(&("italic".into(), 11, 22)), "{spans:?}");
+    assert!(spans.contains(&("code".into(), 18, 22)), "{spans:?}");
+    // offsets slice the clean text, not the markup
+    assert_eq!(&text[2..6], "bold");
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_main_content_mode() {
+    let html =
+        b"<nav>menu</nav><main><h1>Article</h1><p>body</p></main><footer>fine print</footer>";
+    let all = office_parser::html::parse(html).expect("parse");
+    let all_text: String = all
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(
+        all_text.contains("menu")
+            || all
+                .blocks
+                .iter()
+                .any(|b| matches!(b, Block::Heading { .. }))
+    );
+    assert!(all_text.contains("fine print"), "{all_text:?}");
+
+    let opts = office_parser::formats::html::ParseOptions { main_content: true };
+    let main = office_parser::formats::html::parse_with_options(html, opts).expect("parse");
+    let text: String = main
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph { text, .. } | Block::Heading { text, .. } => text.clone(),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("Article") && text.contains("body"),
+        "{text:?}"
+    );
+    assert!(!text.contains("menu"), "{text:?}");
+    assert!(!text.contains("fine print"), "{text:?}");
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_limits_hold_on_hostile_input() {
+    let html = "<p>x</p>".repeat(office_parser::formats::html::MAX_BLOCKS + 10_000);
+    let doc = office_parser::html::parse(html.as_bytes()).expect("parse");
+    assert_eq!(doc.blocks.len(), office_parser::formats::html::MAX_BLOCKS);
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_images_data_uri_and_external() {
+    use office_parser::document_ast::Block;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<p>x</p><img src="data:image/png;base64,{png}" alt="pixel"><img src="https://e.example/i.png">"#
+    );
+    let doc = office_parser::html::parse(html.as_bytes()).expect("parse");
+    let images: Vec<&Block> = doc
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Image { .. }))
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(doc.images.len(), 2);
+    assert!(
+        doc.images[0].mime_type.starts_with("image/png"),
+        "{:?}",
+        doc.images[0].mime_type
+    );
+    assert!(!doc.images[0].bytes.is_empty(), "data: URI carries bytes");
+    assert!(
+        doc.images[1].bytes.is_empty(),
+        "external image: metadata only"
+    );
+}

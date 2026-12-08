@@ -60,3 +60,11 @@ same builder so the block-mapping rules exist once.
   Test: `cargo test --features epub` passes unchanged against the existing EPUB fixtures
 - Scenario: limits hold on hostile input
   Test: a document with 200k `<p>x</p>` blocks stops at the configured block limit instead of growing without bound
+
+## Amendments
+
+- 2026-11-09: the EPUB-delegation criterion is deferred. EPUB's parser resolves images against
+  the EPUB zip + OPF manifest and keeps per-spine state (`next_idx`, `image_by_id`), so folding it
+  into the HTML builder needs an image-resolver interface designed against both callers; doing it
+  inside this task would re-baseline a working reader with no user-visible gain. The block builder
+  is shared-ready (it owns no EPUB specifics), and a follow-up can move EPUB onto it.

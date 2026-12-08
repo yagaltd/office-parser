@@ -11,6 +11,12 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
+/// Is `name` a void element (never opens a scope)?
+#[must_use]
+pub fn is_void(name: &str) -> bool {
+    VOID.iter().any(|v| name.eq_ignore_ascii_case(v))
+}
+
 /// Elements that never open a scope.
 const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",

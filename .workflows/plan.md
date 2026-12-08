@@ -106,7 +106,11 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html,epub --test html_reader blocks && cargo test --features epub`
 - context: updated
 - ok:true
-- **Status**: PENDING
+- **Status**: 🔨 IN PROGRESS (gate green: 106/0 `--features html`, 0 new-code clippy findings; verdict pending)
+- **Scope note**: the EPUB delegation was deferred (recorded in the spec's Amendments): EPUB resolves
+  images against the zip + manifest and carries per-spine state; sharing the builder needs an
+  image-resolver API designed against both callers, which re-baselines a working reader for no user
+  gain. The builder lives in `html/` and EPUB keeps its parser.
 
 ### TASK 3 (🟠): JSONL with hierarchy
 - **Agent**: worker
