@@ -13,6 +13,12 @@
   0.69 ms** and **118,871 → 15 allocations** for a 697 KB document. The
   CLI now uses it. `to_json_value` is unchanged; a new test locks the two
   to byte-identical output.
+- The DOCX body is tokenized **once**: `parse_body_children` feeds the
+  paragraph state machine from the same event stream instead of copying
+  every `<w:p>` into a fresh buffer and re-parsing it with a new
+  `Reader`. Parse 6.95 ms → 5.82 ms on the 645 KB document (and the
+  long-paragraph case to 0.62 ms); the section column map is read while
+  streaming (`w:cols`), no longer by string-searching paragraph XML.
 - The DOCX body extractor sizes its per-paragraph buffers from the actual
   content (peak parse allocation 22.9 MB → 9.5 MB on a 645 KB document).
 - Verified byte-identical CLI output for every fixture in markdown and

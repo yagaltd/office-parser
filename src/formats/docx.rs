@@ -316,66 +316,112 @@ fn sectpr_cols(xml: &[u8]) -> u32 {
     1
 }
 
-fn extract_body_children_xml(document_xml: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    // Returns (kind, xml_bytes) where kind is "p" or "tbl".
-    let mut out = Vec::new();
+/// One body-level child of `word/document.xml`.
+enum BodyChild {
+    /// Parsed as it streamed past: no copy, no second tokenization.
+    /// The `Option` is the section column count (`w:sectPr/w:cols`) when the
+    /// paragraph closes a section.
+    Para(ParagraphParsed, Option<u32>),
+    /// Captured raw and parsed afterwards (`parse_table_xml`).
+    Tbl(Vec<u8>),
+}
 
+/// `w:cols/@w:num` (default 1, never 0).
+fn cols_attr(e: &quick_xml::events::BytesStart<'_>) -> u32 {
+    attr_val(e, b"num")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Streams the body once. The previous shape copied every `<w:p>` into a fresh
+/// `Vec<u8>` and then re-tokenized it with a new `Reader`; the paragraph state
+/// machine now consumes the same event stream, so each byte is tokenized once.
+fn parse_body_children(
+    document_xml: &[u8],
+    heading_styles: &HashMap<String, u8>,
+    numbering: &NumberingIndex,
+) -> Result<Vec<BodyChild>> {
+    struct ActivePara {
+        state: ParagraphState,
+        depth: usize,
+        in_sectpr: bool,
+        sect_seen: bool,
+        sect_cols: u32,
+    }
+
+    let mut out = Vec::new();
     let mut reader = Reader::from_reader(document_xml);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
 
     let mut in_body = false;
     let mut body_depth = 0usize;
+    let mut para: Option<ActivePara> = None;
     let mut capturing: Option<(&'static str, Vec<u8>, usize, Vec<u8>)> = None;
-    // (kind, bytes, depth, start_tag_name)
 
     loop {
-        let ev = reader.read_event_into(&mut buf);
-        match ev {
+        match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let ln = e.local_name();
                 if ln.as_ref() == b"body" {
                     in_body = true;
                     body_depth = 0;
-                } else if in_body {
-                    if capturing.is_none() {
-                        body_depth += 1;
+                } else if let Some(ap) = para.as_mut() {
+                    ap.depth += 1;
+                    if ln.as_ref() == b"sectPr" {
+                        ap.in_sectpr = true;
+                        ap.sect_seen = true;
                     }
-
-                    if capturing.is_none() && body_depth == 1 {
-                        if ln.as_ref() == b"p" {
-                            // 256 B covers a typical paragraph; 4096
-                            // over-allocated ~11 MB on a 645 KB document.
-                            let mut v = Vec::with_capacity(256);
-                            write_start_tag(&mut v, &e);
-                            capturing = Some(("p", v, 1, e.name().as_ref().to_vec()));
-                            buf.clear();
-                            continue;
-                        } else if ln.as_ref() == b"tbl" {
-                            let mut v = Vec::with_capacity(1024);
-                            write_start_tag(&mut v, &e);
-                            capturing = Some(("tbl", v, 1, e.name().as_ref().to_vec()));
-                            buf.clear();
-                            continue;
-                        }
+                    if ap.in_sectpr && ln.as_ref() == b"cols" {
+                        ap.sect_cols = cols_attr(&e);
                     }
-
-                    if let Some((_k, v, depth, _name)) = capturing.as_mut() {
-                        *depth += 1;
-                        write_start_tag(v, &e);
-                    }
+                    ap.state.on_event(&Event::Start(e))?;
                 } else if let Some((_k, v, depth, _name)) = capturing.as_mut() {
                     *depth += 1;
                     write_start_tag(v, &e);
+                } else if in_body {
+                    body_depth += 1;
+                    if body_depth == 1 {
+                        if ln.as_ref() == b"p" {
+                            let mut state = ParagraphState::new();
+                            state.on_event(&Event::Start(e))?;
+                            para = Some(ActivePara {
+                                state,
+                                depth: 1,
+                                in_sectpr: false,
+                                sect_seen: false,
+                                sect_cols: 1,
+                            });
+                        } else if ln.as_ref() == b"tbl" {
+                            // 1 KB covers a typical table; the old 8 KB was a guess.
+                            let mut v = Vec::with_capacity(1024);
+                            write_start_tag(&mut v, &e);
+                            capturing = Some(("tbl", v, 1, e.name().as_ref().to_vec()));
+                        }
+                    }
                 }
             }
             Ok(Event::Empty(e)) => {
-                if let Some((_k, v, _depth, _name)) = capturing.as_mut() {
+                let ln = e.local_name();
+                if let Some(ap) = para.as_mut() {
+                    if ln.as_ref() == b"sectPr" {
+                        ap.sect_seen = true;
+                        ap.sect_cols = 1;
+                    }
+                    // `<w:cols w:num="2"/>` is normally an EMPTY element.
+                    if ap.in_sectpr && ln.as_ref() == b"cols" {
+                        ap.sect_cols = cols_attr(&e);
+                    }
+                    ap.state.on_event(&Event::Empty(e))?;
+                } else if let Some((_k, v, _depth, _name)) = capturing.as_mut() {
                     write_empty_tag(v, &e);
                 }
             }
             Ok(Event::Text(e)) => {
-                if let Some((_k, v, _depth, _name)) = capturing.as_mut() {
+                if let Some(ap) = para.as_mut() {
+                    ap.state.on_event(&Event::Text(e))?;
+                } else if let Some((_k, v, _d, _n)) = capturing.as_mut() {
                     v.extend_from_slice(e.as_ref());
                 }
             }
@@ -384,12 +430,28 @@ fn extract_body_children_xml(document_xml: &[u8]) -> Result<Vec<(String, Vec<u8>
                 if ln.as_ref() == b"body" {
                     in_body = false;
                 }
-
-                if let Some((k, mut v, depth, name)) = capturing.take() {
+                if let Some(ap) = para.as_mut() {
+                    ap.depth = ap.depth.saturating_sub(1);
+                    if ln.as_ref() == b"sectPr" {
+                        ap.in_sectpr = false;
+                    }
+                    ap.state.on_event(&Event::End(e))?;
+                    if ap.depth == 0 {
+                        let ActivePara {
+                            state,
+                            sect_seen,
+                            sect_cols,
+                            ..
+                        } = para.take().expect("paragraph active");
+                        let parsed = state.finish(heading_styles, numbering);
+                        out.push(BodyChild::Para(parsed, sect_seen.then_some(sect_cols)));
+                        body_depth = body_depth.saturating_sub(1);
+                    }
+                } else if let Some((k, mut v, depth, name)) = capturing.take() {
                     write_end_tag(&mut v, e.name().as_ref());
                     let depth = depth.saturating_sub(1);
                     if depth == 0 && e.name().as_ref() == name.as_slice() {
-                        out.push((k.to_string(), v));
+                        out.push(BodyChild::Tbl(v));
                         if in_body {
                             body_depth = body_depth.saturating_sub(1);
                         }
@@ -440,220 +502,241 @@ fn para_marks(p: &ParagraphParsed, rels: &HashMap<String, (String, String)>) -> 
     crate::document_ast::merge_marks(marks)
 }
 
-fn parse_paragraph_xml(
-    p_xml: &[u8],
-    heading_styles: &HashMap<String, u8>,
-    numbering: &NumberingIndex,
-) -> Result<ParagraphParsed> {
-    let mut out = ParagraphParsed::default();
-    let mut reader = Reader::from_reader(p_xml);
-    reader.config_mut().trim_text(false);
-    let mut buf = Vec::new();
+/// Inline state machine for one `<w:p>`, fed by the body stream so a
+/// paragraph is tokenized exactly once.
+struct ParagraphState {
+    out: ParagraphParsed,
+    in_t: bool,
+    cur_p_style: Option<String>,
+    cur_outline: Option<u8>,
+    cur_num_id: Option<u32>,
+    cur_ilvl: Option<u8>,
+    in_hyperlink: bool,
+    /// Char offset of `out.text`, maintained as text is appended: scanning
+    /// `out.text.chars().count()` at every run boundary was O(runs x length)
+    /// per paragraph (measured 0.45 ms at 250 runs, 20.4 ms at 2000 runs).
+    text_chars: usize,
+    in_rpr: bool,
+    run_bold: bool,
+    run_italic: bool,
+    run_strike: bool,
+    run_start_char: usize,
+    link_start_char: usize,
+    cur_hyperlink_rid: Option<String>,
+    cur_hyperlink_text: String,
+    pending_alt: Option<String>,
+    /// Full `<w:drawing>` subtree, for diagram extraction.
+    capturing_drawing: Option<(Vec<u8>, usize, Vec<u8>)>,
+}
 
-    let mut in_t = false;
-    let mut cur_p_style: Option<String> = None;
-    let mut cur_outline: Option<u8> = None;
-    let mut cur_num_id: Option<u32> = None;
-    let mut cur_ilvl: Option<u8> = None;
+impl ParagraphState {
+    fn new() -> Self {
+        Self {
+            out: ParagraphParsed::default(),
+            in_t: false,
+            cur_p_style: None,
+            cur_outline: None,
+            cur_num_id: None,
+            cur_ilvl: None,
+            in_hyperlink: false,
+            text_chars: 0,
+            in_rpr: false,
+            run_bold: false,
+            run_italic: false,
+            run_strike: false,
+            run_start_char: 0,
+            link_start_char: 0,
+            cur_hyperlink_rid: None,
+            cur_hyperlink_text: String::new(),
+            pending_alt: None,
+            capturing_drawing: None,
+        }
+    }
 
-    let mut in_hyperlink = false;
-    // Char offset of `out.text`, maintained as text is appended: the previous
-    // `out.text.chars().count()` at every run boundary was O(runs x length)
-    // per paragraph (measured 0.45 ms at 250 runs, 20.4 ms at 2000 runs).
-    let mut text_chars = 0usize;
-    // Inline-run styling tracking (bold/italic/strike) + link ranges.
-    let mut in_rpr = false;
-    let mut run_bold = false;
-    let mut run_italic = false;
-    let mut run_strike = false;
-    let mut run_start_char = 0usize;
-    let mut link_start_char = 0usize;
-    let mut cur_hyperlink_rid: Option<String> = None;
-    let mut cur_hyperlink_text = String::new();
-
-    let mut pending_alt: Option<String> = None;
-
-    // Capture full <w:drawing> subtrees so we can do diagram extraction later.
-    let mut capturing_drawing: Option<(Vec<u8>, usize, Vec<u8>)> = None;
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
+    fn on_event(&mut self, ev: &Event<'_>) -> Result<()> {
+        match ev {
+            Event::Start(e) => {
                 let ln = e.local_name();
 
-                if let Some((v, d, _n)) = capturing_drawing.as_mut() {
+                if let Some((v, d, _n)) = self.capturing_drawing.as_mut() {
                     *d += 1;
-                    write_start_tag(v, &e);
+                    write_start_tag(v, e);
                 }
 
-                if capturing_drawing.is_none() && ln.as_ref() == b"drawing" {
+                if self.capturing_drawing.is_none() && ln.as_ref() == b"drawing" {
                     let mut v = Vec::with_capacity(2048);
-                    write_start_tag(&mut v, &e);
-                    capturing_drawing = Some((v, 1, e.name().as_ref().to_vec()));
+                    write_start_tag(&mut v, e);
+                    self.capturing_drawing = Some((v, 1, e.name().as_ref().to_vec()));
                 }
 
                 if ln.as_ref() == b"t" {
-                    in_t = true;
+                    self.in_t = true;
                 }
                 if ln.as_ref() == b"r" {
-                    run_start_char = text_chars;
-                    run_bold = false;
-                    run_italic = false;
-                    run_strike = false;
+                    self.run_start_char = self.text_chars;
+                    self.run_bold = false;
+                    self.run_italic = false;
+                    self.run_strike = false;
                 }
                 if ln.as_ref() == b"rPr" {
-                    in_rpr = true;
+                    self.in_rpr = true;
                 }
-                if in_rpr && matches!(ln.as_ref(), b"b" | b"i" | b"strike") {
-                    let on = attr_val(&e, b"val")
+                if self.in_rpr && matches!(ln.as_ref(), b"b" | b"i" | b"strike") {
+                    let on = attr_val(e, b"val")
                         .is_none_or(|v| !matches!(v.as_str(), "false" | "0" | "none"));
                     match ln.as_ref() {
-                        b"b" => run_bold = on,
-                        b"i" => run_italic = on,
-                        _ => run_strike = on,
+                        b"b" => self.run_bold = on,
+                        b"i" => self.run_italic = on,
+                        _ => self.run_strike = on,
                     }
                 }
                 if ln.as_ref() == b"pStyle" {
-                    cur_p_style = attr_val(&e, b"val");
+                    self.cur_p_style = attr_val(e, b"val");
                 }
                 if ln.as_ref() == b"outlineLvl"
-                    && let Some(v) = attr_val(&e, b"val")
+                    && let Some(v) = attr_val(e, b"val")
                     && let Ok(n) = v.parse::<u8>()
                 {
-                    cur_outline = Some(n.saturating_add(1));
+                    self.cur_outline = Some(n.saturating_add(1));
                 }
                 if ln.as_ref() == b"hyperlink" {
-                    in_hyperlink = true;
-                    link_start_char = text_chars;
-                    cur_hyperlink_rid = attr_val(&e, b"id");
-                    cur_hyperlink_text.clear();
+                    self.in_hyperlink = true;
+                    self.link_start_char = self.text_chars;
+                    self.cur_hyperlink_rid = attr_val(e, b"id");
+                    self.cur_hyperlink_text.clear();
                 }
             }
-            Ok(Event::Empty(e)) => {
+            Event::Empty(e) => {
                 let ln = e.local_name();
 
-                if let Some((v, _d, _n)) = capturing_drawing.as_mut() {
-                    write_empty_tag(v, &e);
+                if let Some((v, _d, _n)) = self.capturing_drawing.as_mut() {
+                    write_empty_tag(v, e);
                 }
-                if in_rpr && matches!(ln.as_ref(), b"b" | b"i" | b"strike") {
-                    let on = attr_val(&e, b"val")
+                if self.in_rpr && matches!(ln.as_ref(), b"b" | b"i" | b"strike") {
+                    let on = attr_val(e, b"val")
                         .is_none_or(|v| !matches!(v.as_str(), "false" | "0" | "none"));
                     match ln.as_ref() {
-                        b"b" => run_bold = on,
-                        b"i" => run_italic = on,
-                        _ => run_strike = on,
+                        b"b" => self.run_bold = on,
+                        b"i" => self.run_italic = on,
+                        _ => self.run_strike = on,
                     }
                 }
                 if ln.as_ref() == b"pStyle" {
-                    cur_p_style = attr_val(&e, b"val");
+                    self.cur_p_style = attr_val(e, b"val");
                 }
                 if ln.as_ref() == b"outlineLvl"
-                    && let Some(v) = attr_val(&e, b"val")
+                    && let Some(v) = attr_val(e, b"val")
                     && let Ok(n) = v.parse::<u8>()
                 {
-                    cur_outline = Some(n.saturating_add(1));
+                    self.cur_outline = Some(n.saturating_add(1));
                 }
                 if ln.as_ref() == b"tab" {
-                    out.text.push('\t');
-                    text_chars += 1;
-                    if in_hyperlink {
-                        cur_hyperlink_text.push('\t');
+                    self.out.text.push('\t');
+                    self.text_chars += 1;
+                    if self.in_hyperlink {
+                        self.cur_hyperlink_text.push('\t');
                     }
                 }
                 if ln.as_ref() == b"br" || ln.as_ref() == b"cr" {
-                    out.text.push('\n');
-                    text_chars += 1;
-                    if in_hyperlink {
-                        cur_hyperlink_text.push('\n');
+                    self.out.text.push('\n');
+                    self.text_chars += 1;
+                    if self.in_hyperlink {
+                        self.cur_hyperlink_text.push('\n');
                     }
                 }
                 if ln.as_ref() == b"numId"
-                    && let Some(v) = attr_val(&e, b"val")
+                    && let Some(v) = attr_val(e, b"val")
                 {
-                    cur_num_id = v.parse::<u32>().ok();
+                    self.cur_num_id = v.parse::<u32>().ok();
                 }
                 if ln.as_ref() == b"ilvl"
-                    && let Some(v) = attr_val(&e, b"val")
+                    && let Some(v) = attr_val(e, b"val")
                 {
-                    cur_ilvl = v.parse::<u8>().ok();
+                    self.cur_ilvl = v.parse::<u8>().ok();
                 }
                 if ln.as_ref() == b"blip"
-                    && let Some(rid) = attr_val(&e, b"embed")
+                    && let Some(rid) = attr_val(e, b"embed")
                 {
-                    out.image_rel_ids.push((rid, pending_alt.take()));
+                    self.out.image_rel_ids.push((rid, self.pending_alt.take()));
                 }
                 if ln.as_ref() == b"chart"
-                    && let Some(rid) = attr_val(&e, b"id")
+                    && let Some(rid) = attr_val(e, b"id")
                     && !rid.trim().is_empty()
                 {
-                    out.chart_rel_ids.push(rid);
+                    self.out.chart_rel_ids.push(rid);
                 }
                 if ln.as_ref() == b"docPr" {
-                    pending_alt = attr_val(&e, b"descr").or_else(|| attr_val(&e, b"title"));
+                    self.pending_alt = attr_val(e, b"descr").or_else(|| attr_val(e, b"title"));
                 }
             }
-            Ok(Event::Text(e)) => {
-                if let Some((v, _d, _n)) = capturing_drawing.as_mut() {
+            Event::Text(e) => {
+                if let Some((v, _d, _n)) = self.capturing_drawing.as_mut() {
                     v.extend_from_slice(e.as_ref());
                 }
-                if in_t {
+                if self.in_t {
                     let t = e.decode().map_err(|ee| anyhow!("docx text decode: {ee}"))?;
-                    text_chars += t.chars().count();
-                    out.text.push_str(&t);
-                    if in_hyperlink {
-                        cur_hyperlink_text.push_str(&t);
+                    self.text_chars += t.chars().count();
+                    self.out.text.push_str(&t);
+                    if self.in_hyperlink {
+                        self.cur_hyperlink_text.push_str(&t);
                     }
                 }
             }
-            Ok(Event::End(e)) => {
+            Event::End(e) => {
                 let ln = e.local_name();
 
-                if let Some((mut v, d, n)) = capturing_drawing.take() {
+                if let Some((mut v, d, n)) = self.capturing_drawing.take() {
                     write_end_tag(&mut v, e.name().as_ref());
                     let d = d.saturating_sub(1);
                     if d == 0 && e.name().as_ref() == n.as_slice() {
-                        out.drawings.push(v);
+                        self.out.drawings.push(v);
                     } else {
-                        capturing_drawing = Some((v, d, n));
+                        self.capturing_drawing = Some((v, d, n));
                     }
                 }
 
                 if ln.as_ref() == b"t" {
-                    in_t = false;
-                    let end_char = text_chars;
-                    if end_char > run_start_char && (run_bold || run_italic || run_strike) {
-                        let mut push_mark = |kind| {
-                            out.marks.push(InlineMark {
+                    self.in_t = false;
+                    let end_char = self.text_chars;
+                    if end_char > self.run_start_char
+                        && (self.run_bold || self.run_italic || self.run_strike)
+                    {
+                        let run_start = self.run_start_char;
+                        let push_mark = |kind, marks: &mut Vec<InlineMark>| {
+                            marks.push(InlineMark {
                                 kind,
-                                start: run_start_char,
+                                start: run_start,
                                 end: end_char,
                             });
                         };
-                        if run_bold {
-                            push_mark(MarkKind::Bold);
+                        if self.run_bold {
+                            push_mark(MarkKind::Bold, &mut self.out.marks);
                         }
-                        if run_italic {
-                            push_mark(MarkKind::Italic);
+                        if self.run_italic {
+                            push_mark(MarkKind::Italic, &mut self.out.marks);
                         }
-                        if run_strike {
-                            push_mark(MarkKind::Strikethrough);
+                        if self.run_strike {
+                            push_mark(MarkKind::Strikethrough, &mut self.out.marks);
                         }
                     }
-                    run_start_char = end_char;
+                    self.run_start_char = end_char;
                 }
                 if ln.as_ref() == b"rPr" {
-                    in_rpr = false;
+                    self.in_rpr = false;
                 }
                 if ln.as_ref() == b"hyperlink" {
-                    in_hyperlink = false;
-                    let end_char = text_chars;
-                    if let Some(rid) = cur_hyperlink_rid.take() {
-                        if end_char > link_start_char && !rid.is_empty() {
-                            out.link_ranges
-                                .push((link_start_char, end_char, rid.clone()));
+                    self.in_hyperlink = false;
+                    let end_char = self.text_chars;
+                    if let Some(rid) = self.cur_hyperlink_rid.take() {
+                        if end_char > self.link_start_char && !rid.is_empty() {
+                            self.out.link_ranges.push((
+                                self.link_start_char,
+                                end_char,
+                                rid.clone(),
+                            ));
                         }
-                        let display = cur_hyperlink_text.trim().to_string();
-                        out.links.push((
+                        let display = self.cur_hyperlink_text.trim().to_string();
+                        self.out.links.push((
                             rid,
                             if display.is_empty() {
                                 None
@@ -664,30 +747,42 @@ fn parse_paragraph_xml(
                     }
                 }
             }
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(anyhow!("docx paragraph xml parse error: {e}")),
             _ => {}
         }
-        buf.clear();
+        Ok(())
     }
 
-    let heading_level = cur_p_style
-        .as_ref()
-        .and_then(|s| heading_styles.get(s).copied())
-        .or(cur_outline);
-    out.heading_level = heading_level;
-
-    if let (Some(num_id), Some(ilvl)) = (cur_num_id, cur_ilvl) {
-        let ordered = numbering.ordered_for(num_id, ilvl).unwrap_or(false);
-        out.list_ctx = Some(ListCtx {
-            num_id,
-            ilvl,
-            ordered,
-        });
+    /// Resolve the paragraph-level facts the event stream cannot: heading
+    /// level (style map, then outline), list context, trimmed text.
+    fn finish(
+        self,
+        heading_styles: &HashMap<String, u8>,
+        numbering: &NumberingIndex,
+    ) -> ParagraphParsed {
+        let mut out = self.out;
+        out.heading_level = self
+            .cur_p_style
+            .as_ref()
+            .and_then(|s| heading_styles.get(s).copied())
+            .or(self.cur_outline);
+        if let (Some(num_id), Some(ilvl)) = (self.cur_num_id, self.cur_ilvl) {
+            let ordered = numbering.ordered_for(num_id, ilvl).unwrap_or(false);
+            out.list_ctx = Some(ListCtx {
+                num_id,
+                ilvl,
+                ordered,
+            });
+        }
+        // Trim in place: the old `trim().to_string()` allocated a second
+        // String for every paragraph even when there was nothing to trim.
+        let trimmed = out.text.trim();
+        if trimmed.len() != out.text.len() {
+            let start = trimmed.as_ptr() as usize - out.text.as_ptr() as usize;
+            out.text.truncate(start + trimmed.len());
+            out.text.drain(..start);
+        }
+        out
     }
-
-    out.text = out.text.trim().to_string();
-    Ok(out)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1827,41 +1922,18 @@ pub fn parse_docx_full(bytes: &[u8]) -> Result<ParsedOfficeDocument> {
         parse_numbering(&numbering_xml).unwrap_or_default()
     };
 
-    let body_elems = extract_body_children_xml(&doc_xml)?;
+    let body_children = parse_body_children(&doc_xml, &heading_styles, &numbering)?;
 
     // Section map: a paragraph carrying w:pPr/w:sectPr ends a section (the
     // sectPr describes the section that ENDS there); the body-level
     // w:sectPr governs the trailing section. cols >= 2 sections drive
-    // `::: columns` emission in the Morph renderer.
+    // `::: columns` emission in the Morph renderer. The column count is read
+    // while streaming (`cols_attr`), so the paragraph XML is never re-scanned.
     let body_sectpr_cols = extract_body_sectpr(&doc_xml).map_or(1, |x| sectpr_cols(&x));
     let mut break_cols: HashMap<usize, u32> = HashMap::new();
-    for (i, (kind, xml)) in body_elems.iter().enumerate() {
-        if kind == "p" {
-            let hay = String::from_utf8_lossy(xml);
-            if hay.contains("<w:sectPr") {
-                let cols = {
-                    let pos = hay.find("<w:sectPr").unwrap_or_default();
-                    let frag = &hay[pos..];
-                    match frag.find("<w:cols") {
-                        Some(cp) => {
-                            let tag_end = frag[cp..].find('>').map_or(frag.len(), |e| cp + e);
-                            let tag = &frag[cp..tag_end];
-                            match tag.find("w:num=\"") {
-                                Some(np) => {
-                                    let digits: String = tag[np + 7..]
-                                        .chars()
-                                        .take_while(char::is_ascii_digit)
-                                        .collect();
-                                    digits.parse::<u32>().unwrap_or(1).max(1)
-                                }
-                                None => 1,
-                            }
-                        }
-                        None => 1,
-                    }
-                };
-                break_cols.insert(i, cols);
-            }
+    for (i, child) in body_children.iter().enumerate() {
+        if let BodyChild::Para(_, Some(cols)) = child {
+            break_cols.insert(i, *cols);
         }
     }
 
@@ -1872,13 +1944,10 @@ pub fn parse_docx_full(bytes: &[u8]) -> Result<ParsedOfficeDocument> {
     }
 
     let mut elems = Vec::new();
-    for (kind, xml) in body_elems {
-        if kind == "p" {
-            let p = parse_paragraph_xml(&xml, &heading_styles, &numbering)?;
-            elems.push(Elem::Para(p));
-        } else if kind == "tbl" {
-            let t = parse_table_xml(&xml)?;
-            elems.push(Elem::Tbl(t));
+    for child in body_children {
+        match child {
+            BodyChild::Para(p, _) => elems.push(Elem::Para(p)),
+            BodyChild::Tbl(xml) => elems.push(Elem::Tbl(parse_table_xml(&xml)?)),
         }
     }
 
