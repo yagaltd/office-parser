@@ -51,3 +51,12 @@ Emit JSONL records that keep the document hierarchy. Hierarchy comes from the `D
   Test: with a target larger than a parent section, the children merge into one record whose path is the parent's
 - Scenario: CLI writes valid JSONL
   Test: `office-parser tests/fixtures/html_article.html --format jsonl --chunk-size 200` writes one JSON object per line, each parsing as JSON with the documented fields
+
+## Amendments
+
+- 2026-11-09: a heading starts a new record only when the current record already has a
+  non-heading block. Consecutive headings therefore merge into the record that follows them
+  (an empty section belongs to its parent), and a merged heading updates the record's `level`.
+  A record that begins AT a heading carries its ANCESTORS as `heading_path`. Scenarios 1 and 3
+  read with that rule: `h1 A / h2 B / p` is one record with path `[]` and level 2, and the next
+  `h2 C / p` is a record with path `["A"]`.

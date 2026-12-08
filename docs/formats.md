@@ -37,6 +37,14 @@
 
 (The `- rtf:` line is unique in the file; inserting after it keeps the new section inside "Other formats" flow before "## Config/data formats".)
 - `epub`: spine XHTML and embedded images.
+- `html`: lenient tag-soup reader (unclosed tags, void elements, entities) mapping
+  `h1..h6` → headings, block containers → paragraphs with inline marks
+  (`b/strong`, `i/em`, `code`, `s/del`, `a href`), `ul/ol/li` → one list block whose
+  items carry their nesting level, `table` → table blocks with `colspan`/`rowspan`,
+  `a`/`img` → link/image blocks, `hr` → a note block, and `<title>` → the document
+  title. Text inside `script`/`style`/`head` is not content. `main`/`article`
+  content can be selected with the main-content option. Output is bounded
+  (`MAX_BLOCKS`, `MAX_BLOCK_CHARS`, `MAX_TABLE_CELLS`).
 - `xmind`, `mmap`: mindmap topic trees mapped to heading + nested list blocks, with full tree in `metadata.extra.mindmap`.
 
 ## Config/data formats

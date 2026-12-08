@@ -1,6 +1,7 @@
-use crate::document_ast::{Block, Cell, ListItem};
+use crate::document_ast::{Block, Cell, InlineMark, ListItem};
 use crate::{Document, Result};
 use base64::Engine;
+use serde::Serialize;
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
@@ -275,6 +276,166 @@ pub fn to_chunks(doc: &Document, max_chars: usize) -> Vec<Chunk> {
     }
 
     out
+}
+
+/// One JSONL record: a chunk of the document with the hierarchy that
+/// contains it. `heading_path` is outermost-first; `level` is the deepest
+/// heading's level (0 at the root). `marks` are rebased onto `content`.
+#[derive(Clone, Debug, Serialize)]
+pub struct ContextChunk {
+    pub heading_path: Vec<String>,
+    pub level: u8,
+    pub block_first: usize,
+    pub block_last: usize,
+    pub chars: usize,
+    pub content: String,
+    pub marks: Vec<InlineMark>,
+}
+
+/// Target chunk size (chars) for [`to_jsonl`] when the caller has no
+/// preference.
+pub const DEFAULT_JSONL_CHUNK: usize = 2000;
+
+/// Splits a document into hierarchy-carrying chunks.
+///
+/// Hierarchy comes from the blocks: a heading starts a new record (unless the
+/// current record has no body yet, so consecutive headings merge), and every
+/// record carries the heading stack in force. `max_chars` only decides where
+/// to cut: a record never splits a block, a section larger than the target
+/// splits at block boundaries (each record repeating its `heading_path`), and
+/// a block larger than the target is a record of its own.
+#[must_use]
+pub fn to_context_chunks(doc: &Document, max_chars: usize) -> Vec<ContextChunk> {
+    let max = max_chars.max(1);
+    let mut out: Vec<ContextChunk> = Vec::new();
+    let mut stack: Vec<(u8, String)> = Vec::new();
+    // The record being filled and whether it holds any non-heading block.
+    let mut cur: Option<(ContextChunk, bool)> = None;
+
+    let flush = |cur: &mut Option<(ContextChunk, bool)>, out: &mut Vec<ContextChunk>| {
+        if let Some((chunk, _)) = cur.take()
+            && !chunk.content.is_empty()
+        {
+            out.push(chunk);
+        }
+    };
+
+    for (i, block) in doc.blocks.iter().enumerate() {
+        let is_heading = matches!(block, Block::Heading { .. });
+        if let Block::Heading { level, text, .. } = block {
+            // A heading after real content starts its own record; after only
+            // headings it merges (an empty section belongs to its parent).
+            if cur.as_ref().is_some_and(|(_, has_body)| *has_body) {
+                flush(&mut cur, &mut out);
+            }
+            while stack.last().is_some_and(|(l, _)| *l >= *level) {
+                stack.pop();
+            }
+            stack.push((*level, text.clone()));
+        }
+        let (text, marks) = plain_block(block);
+        let len = text.chars().count();
+        if cur
+            .as_ref()
+            .is_some_and(|(c, _)| !c.content.is_empty() && c.chars + len + 2 > max)
+        {
+            flush(&mut cur, &mut out);
+        }
+        let path: Vec<String> = if is_heading {
+            // A record that starts with a heading is keyed by its ancestors.
+            stack
+                .iter()
+                .rev()
+                .skip(1)
+                .rev()
+                .map(|(_, t)| t.clone())
+                .collect()
+        } else {
+            stack.iter().map(|(_, t)| t.clone()).collect()
+        };
+        let level = stack.last().map_or(0, |(l, _)| *l);
+        let (chunk, has_body) = cur.get_or_insert_with(|| {
+            (
+                ContextChunk {
+                    heading_path: path,
+                    level,
+                    block_first: i,
+                    block_last: i,
+                    chars: 0,
+                    content: String::new(),
+                    marks: Vec::new(),
+                },
+                false,
+            )
+        });
+        if !chunk.content.is_empty() {
+            chunk.content.push_str("\n\n");
+            chunk.chars += 2;
+        }
+        let base = chunk.chars;
+        chunk.content.push_str(&text);
+        chunk.chars += len;
+        chunk
+            .marks
+            .extend(crate::document_ast::shift_marks(marks, base, len));
+        chunk.block_last = i;
+        if is_heading {
+            // A merged heading deepens the record it joined.
+            chunk.level = level;
+        } else {
+            *has_body = true;
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// The plain text of one block plus the inline marks that apply to it.
+fn plain_block(block: &Block) -> (String, Vec<InlineMark>) {
+    match block {
+        Block::Heading { text, marks, .. } | Block::Paragraph { text, marks, .. } => {
+            (text.clone(), marks.clone())
+        }
+        Block::Note { text, marks, .. } => (text.clone(), marks.clone()),
+        Block::List { items, .. } => {
+            let text = items
+                .iter()
+                .map(|it| format!("{}{}", "  ".repeat(usize::from(it.level)), it.text))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (text, Vec::new())
+        }
+        Block::Table { rows, .. } => {
+            let text = rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|c| c.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (text, Vec::new())
+        }
+        Block::Image { alt, .. } => (alt.clone().unwrap_or_default(), Vec::new()),
+        Block::Link { url, text, .. } => (text.clone().unwrap_or_else(|| url.clone()), Vec::new()),
+    }
+}
+
+/// Renders `doc` as JSONL (one JSON object per line), one record per
+/// hierarchy-aware chunk. See [`to_context_chunks`].
+///
+/// # Errors
+/// Returns an error only if a record cannot be serialized.
+pub fn to_jsonl(doc: &Document, max_chars: usize) -> Result<String> {
+    let mut out = String::new();
+    for chunk in to_context_chunks(doc, max_chars) {
+        let line = serde_json::to_string(&chunk).map_err(|e| crate::Error::Render(e.into()))?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 pub fn to_json(doc: &Document) -> Result<String> {

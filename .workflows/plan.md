@@ -129,7 +129,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html --test html_reader jsonl && cargo test --features html --test jsonl_chunks`
 - context: no changes
 - ok:true
-- **Status**: PENDING
+- **Status**: 🔨 IN PROGRESS (gate green: 5/5 `jsonl_chunks`, CLI jsonl verified on the article fixture; verdict pending)
 
 ### TASK 4 (⚪): Fixtures + docs sweep
 - **Agent**: worker
@@ -142,7 +142,7 @@ Parallel notes: strictly sequential — each task extends the module the previou
 - **Verify**: `cargo test --features html && cargo fmt --all --check`
 - context: updated
 - ok:true
-- **Status**: PENDING
+- **Status**: 🔨 IN PROGRESS (gate green: 111/0 `--features html`, fmt clean, 0 new-code clippy findings in the new files; verdict pending)
 
 ## Contracts (generated after approval)
 | Task | Contract File | Scenarios |

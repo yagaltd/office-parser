@@ -8,6 +8,8 @@ use clap::{Parser, ValueEnum};
 enum OutputFormat {
     Markdown,
     Json,
+    /// One JSON object per line, one line per hierarchy-aware chunk.
+    Jsonl,
 }
 
 #[derive(Clone, Debug, Parser)]
@@ -28,9 +30,11 @@ struct Args {
     #[arg(long)]
     json_no_image_bytes: bool,
 
-    /// Chunk size (chars) for Markdown output. Emits the CognitiveOS
-    /// chunked view — this output is NOT MorphEditor-dialect markdown.
-    /// By default spreadsheets are rendered without extra generic chunking.
+    /// Chunk size (chars) for Markdown and JSONL output. Markdown emits
+    /// the CognitiveOS chunked view (NOT MorphEditor-dialect markdown);
+    /// JSONL cuts records at this size. By default spreadsheets are
+    /// rendered without extra generic chunking, and JSONL uses
+    /// `render::DEFAULT_JSONL_CHUNK`.
     #[arg(long)]
     chunk_size: Option<usize>,
 
@@ -201,9 +205,18 @@ fn run(args: Args) -> Result<()> {
     let out_path = match args.format {
         OutputFormat::Markdown => args.out.join(format!("{stem}.md")),
         OutputFormat::Json => args.out.join(format!("{stem}.json")),
+        OutputFormat::Jsonl => args.out.join(format!("{stem}.jsonl")),
     };
 
     match args.format {
+        OutputFormat::Jsonl => {
+            let target = args
+                .chunk_size
+                .unwrap_or(office_parser::render::DEFAULT_JSONL_CHUNK);
+            let s = office_parser::render::to_jsonl(&doc, target).context("serialize jsonl")?;
+            std::fs::write(&out_path, s)
+                .with_context(|| format!("write {}", out_path.display()))?;
+        }
         OutputFormat::Markdown => {
             let default_sheet_chunk = matches!(
                 doc.metadata.format,

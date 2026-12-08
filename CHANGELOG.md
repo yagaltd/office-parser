@@ -1,5 +1,20 @@
 ## Unreleased
 
+### Plan 20261108-003: HTML ingestion, hierarchy-preserving JSONL
+
+- New `html` format (feature `html`, on by default): a lenient tag-soup
+  tokenizer (implicit closes, void elements, raw-text elements, character
+  references, bounded nesting) feeding a `Document` block builder
+  (headings, paragraphs with inline marks, lists with nesting levels,
+  tables with colspan/rowspan, links, images, notes), with optional
+  main-content selection. Output is bounded (`MAX_BLOCKS`,
+  `MAX_BLOCK_CHARS`, `MAX_TABLE_CELLS`).
+- New `--format jsonl`: one JSON object per hierarchy-aware chunk
+  (`heading_path`, `level`, `block_first`, `block_last`, `chars`,
+  `content`, `marks`). Hierarchy comes from the blocks; `--chunk-size`
+  only decides where records are cut (`render::DEFAULT_JSONL_CHUNK`
+  otherwise).
+
 ### Performance: allocation-bound DOCX parse and JSON render
 
 - `parse_paragraph_xml` no longer recounts the paragraph at every run

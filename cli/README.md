@@ -31,6 +31,8 @@ office-parser-cli slides.pptx --out ./output --format json --json-no-image-bytes
 # Config/data files
 office-parser-cli config.yaml --out ./output
 office-parser-cli data.toml --out ./output --format json
+# JSONL chunks that keep the heading hierarchy (target 2000 chars by default)
+office-parser-cli article.html --out ./output --format jsonl --chunk-size 800
 
 # Mindmap files
 office-parser-cli roadmap.xmind --out ./output --format json
@@ -53,7 +55,7 @@ office-parser-cli sheet.xlsx --out ./output --group-by A  # Excel column letter
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--out <dir>` | `.` | Output directory |
-| `--format <fmt>` | `markdown` | Output format: `markdown` or `json` |
+| `--format <fmt>` | `markdown` | Output format: `markdown`, `json` or `jsonl` (one JSON object per hierarchy-aware chunk; `--chunk-size` sets the target) |
 | `--json-no-image-bytes` | off | JSON output: omit embedded base64 image bytes |
 | `--chunk-size <n>` | - | Chunk size (chars) for generic text splitting |
 | `--max-rows <n>` | - | Max rows per sheet (spreadsheets) |
