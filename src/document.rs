@@ -163,7 +163,7 @@ impl Format {
             "toml" => Some(Self::Toml),
             "xml" => Some(Self::Xml),
             "epub" => Some(Self::Epub),
-            "html" | "htm" => Some(Self::Html),
+            "html" | "htm" | "xhtml" => Some(Self::Html),
             "xmind" => Some(Self::Xmind),
             "mmap" => Some(Self::Mmap),
             _ => None,

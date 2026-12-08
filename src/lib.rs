@@ -50,7 +50,6 @@ impl Error {
             | crate::Format::Pptx
             | crate::Format::Odp
             | crate::Format::Epub
-            | crate::Format::Html
             | crate::Format::Xmind
             | crate::Format::Mmap => {
                 let msg = err.to_string();
@@ -65,6 +64,7 @@ impl Error {
             }
             crate::Format::Xml => Self::Xml(err),
             crate::Format::Rtf
+            | crate::Format::Html
             | crate::Format::Json
             | crate::Format::Yaml
             | crate::Format::Toml => Self::Other(err),

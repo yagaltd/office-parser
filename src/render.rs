@@ -375,9 +375,15 @@ pub fn to_context_chunks(doc: &Document, max_chars: usize) -> Vec<ContextChunk> 
         let base = chunk.chars;
         chunk.content.push_str(&text);
         chunk.chars += len;
-        chunk
-            .marks
-            .extend(crate::document_ast::shift_marks(marks, base, len));
+        // Rebase onto the chunk: marks are block-relative, the chunk text
+        // starts at `base`. (`shift_marks` SUBTRACTS for trim_start and is
+        // the wrong tool here.)
+        let chunk_len = chunk.content.chars().count();
+        chunk.marks.extend(marks.into_iter().filter_map(|mut m| {
+            m.start += base;
+            m.end = (m.end + base).min(chunk_len);
+            (m.start < m.end).then_some(m)
+        }));
         chunk.block_last = i;
         if is_heading {
             // A merged heading deepens the record it joined.

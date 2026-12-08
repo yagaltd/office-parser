@@ -348,10 +348,8 @@ impl<'a> Tokenizer<'a> {
 
     /// Emits raw text up to the close tag of `name` (if any).
     fn raw_text(&mut self, name: &'a str) -> Option<Token<'a>> {
-        let close = format!("</{name}");
         let rest = &self.input[self.pos..];
-        let lower = rest.to_ascii_lowercase();
-        let rel = lower.find(&close)?;
+        let rel = find_close_tag(rest, name)?;
         let text_end = self.pos + rel;
         let text = &self.input[self.pos..text_end];
         self.pos = text_end;
@@ -363,6 +361,21 @@ impl<'a> Tokenizer<'a> {
             Cow::Borrowed(text)
         }))
     }
+}
+
+/// Offset of the first `</name` in `hay`, ASCII case-insensitively and
+/// without allocating a lowercased copy of the rest of the document.
+fn find_close_tag(hay: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find("</") {
+        let at = from + rel;
+        let rest = &hay[at + 2..];
+        if rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name) {
+            return Some(at);
+        }
+        from = at + 2;
+    }
+    None
 }
 
 fn matches_any(name: &str, expected: &[&str]) -> bool {
@@ -416,15 +429,19 @@ impl<'a> Iterator for Tokenizer<'a> {
                 return Some(Token::Text(decode_entities(&self.input[start..i])));
             }
             let rest = &self.input[self.pos..];
-            if rest.starts_with("<!--") {
-                let end = rest.find("-->").map_or(rest.len(), |e| e + 3);
-                let body = &rest[4..(end - 3).max(4)];
-                self.pos += end;
+            if let Some(after) = rest.strip_prefix("<!--") {
+                let (body, consumed) = match after.find("-->") {
+                    Some(i) => (&after[..i], i + 3 + 4),
+                    None => (after, rest.len()),
+                };
+                self.pos += consumed;
                 return Some(Token::Comment(body));
             }
             if rest.starts_with("<!") {
                 let end = rest.find('>').map_or(rest.len(), |e| e + 1);
-                let body = rest[2..end.saturating_sub(1)].trim();
+                // `get` (not a range) because `<!` at EOF ends at 1 < 2 and a
+                // multi-byte last char puts `end - 1` inside it (F1).
+                let body = rest.get(2..end.saturating_sub(1)).unwrap_or("").trim();
                 self.pos += end;
                 return Some(Token::Doctype(body));
             }
@@ -500,7 +517,11 @@ fn entity_at(s: &str) -> Option<(Cow<'static, str>, usize)> {
     let rest = s.strip_prefix('&')?;
     // Bound the scan: a reference name is short, and a stray '&' must not
     // search the rest of the document for a ';'.
-    let window = &rest[..rest.len().min(32)];
+    let mut cut = rest.len().min(32);
+    while cut > 0 && !rest.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let window = &rest[..cut];
     let semi = window.find(';')?;
     let name = &window[..semi];
     let consumed = semi + 2;

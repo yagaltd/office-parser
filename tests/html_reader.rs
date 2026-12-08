@@ -386,3 +386,112 @@ fn blocks_images_data_uri_and_external() {
         "external image: metadata only"
     );
 }
+
+#[cfg(feature = "html")]
+#[test]
+fn blocks_main_content_falls_back_when_absent() {
+    // No <main>/<article>: the flag must not empty the document.
+    let html = b"<h1>T</h1><p>body</p>";
+    let opts = office_parser::formats::html::ParseOptions { main_content: true };
+    let doc = office_parser::formats::html::parse_with_options(html, opts).expect("parse");
+    assert!(
+        doc.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { text, .. } if text == "body"))
+    );
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn tokenizer_uppercase_raw_text_close() {
+    let input = "<SCRIPT>var a = 1 < 2;</SCRIPT><p>x</p>";
+    let toks: Vec<Token<'_>> = tokenize(input).collect();
+    match &toks[1] {
+        Token::Text(t) => assert_eq!(t, "var a = 1 < 2;"),
+        other => panic!("expected raw text, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Review regressions (bug-hunter-003).
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "html")]
+#[test]
+fn hostile_input_never_panics() {
+    // F1: `<!` at EOF / multi-byte tail. F2: entity window on a char boundary.
+    // F15: unclosed comment keeps its body.
+    let long_entity = format!("&{}é;", "a".repeat(31));
+    let cases = [
+        "<!",
+        "<!é",
+        "<!😀",
+        long_entity.as_str(),
+        "<!--x",
+        "<",
+        "</",
+        "<a href=",
+        "<a href='",
+        "&#x;",
+        "&;",
+    ];
+    for case in cases {
+        let _ = tokenize(case).count();
+        let _ = office_parser::html::parse(case.as_bytes());
+    }
+    let comments: Vec<Token<'_>> = tokenize("<!--x").collect();
+    assert!(matches!(&comments[0], Token::Comment("x")), "{comments:?}");
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn marks_rebase_when_leading_whitespace_is_trimmed() {
+    // F3: the buffer trims leading whitespace, the mark must move with it.
+    use office_parser::document_ast::{Block, MarkKind};
+    let doc = office_parser::html::parse(b"<div>\n<b>bold</b></div>").expect("parse");
+    let (text, marks) = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph { text, marks, .. } => Some((text.clone(), marks.clone())),
+            _ => None,
+        })
+        .expect("paragraph");
+    assert_eq!(text, "bold");
+    let bold = marks
+        .iter()
+        .find(|m| matches!(m.kind, MarkKind::Bold))
+        .expect("bold mark");
+    assert_eq!((bold.start, bold.end), (0, 4), "{marks:?}");
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn unclosed_head_does_not_swallow_the_body() {
+    // F7: HTML5 lets <body> close <head>.
+    let doc =
+        office_parser::html::parse(b"<html><head><title>T</title><body><p>hi</p></body></html>")
+            .expect("parse");
+    assert!(
+        doc.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { text, .. } if text == "hi")),
+        "{:?}",
+        doc.blocks
+    );
+    assert_eq!(doc.metadata.title.as_deref(), Some("T"));
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn svg_title_is_not_the_document_title() {
+    // F14.
+    let doc =
+        office_parser::html::parse(b"<svg><title>icon</title></svg><p>body</p>").expect("parse");
+    assert_eq!(doc.metadata.title, None);
+    assert!(
+        doc.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { text, .. } if text == "body"))
+    );
+}

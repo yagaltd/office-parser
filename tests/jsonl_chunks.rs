@@ -148,3 +148,25 @@ fn jsonl_is_one_object_per_line() {
         }
     }
 }
+
+#[test]
+fn marks_in_later_blocks_are_rebased_forward() {
+    let d = doc(vec![para(0, "abc"), {
+        let mut second = para(1, "defg");
+        if let Block::Paragraph { marks, .. } = &mut second {
+            marks.push(InlineMark {
+                kind: MarkKind::Italic,
+                start: 1,
+                end: 3,
+            });
+        }
+        second
+    }]);
+    let chunks = to_context_chunks(&d, 10_000);
+    assert_eq!(chunks.len(), 1);
+    // "abc\n\ndefg": the mark on "ef" is at 6..8, not 1..3.
+    assert_eq!(chunks[0].content, "abc\n\ndefg");
+    let m = &chunks[0].marks[0];
+    assert_eq!((m.start, m.end), (6, 8), "{:?}", chunks[0].marks);
+    assert_eq!(&chunks[0].content[6..8], "ef");
+}

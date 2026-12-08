@@ -64,7 +64,16 @@ pub fn parse_with_options(bytes: &[u8], opts: ParseOptions) -> crate::Result<Doc
     })?;
 
     let mut builder = Builder::new();
-    let mut filter = MainFilter::new(opts);
+    // Main-content mode falls back to the whole document when the page has
+    // no <main>/<article>: deciding needs one cheap pre-scan.
+    let main_present = !opts.main_content
+        || tokenize(text).any(|t| {
+            matches!(&t, Token::StartTag { name, .. }
+                if name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("article"))
+        });
+    let mut filter = MainFilter::new(ParseOptions {
+        main_content: opts.main_content && main_present,
+    });
     for token in tokenize(text) {
         if let Some(token) = filter.filter(token) {
             builder.feed(&token);
@@ -201,20 +210,23 @@ impl TextBuf {
         }
     }
 
-    /// Trim, clamp marks to the kept text, and return it.
+    /// Trim, rebase/clamp marks to the kept text, and return it.
     fn finish(&mut self) -> String {
         let raw = std::mem::take(&mut self.text);
-        let text = if self.verbatim {
-            raw.trim_end().to_string()
+        let (text, lead) = if self.verbatim {
+            (raw.trim_end().to_string(), 0)
         } else {
-            raw.trim().to_string()
+            // Offsets are char-based: count the trimmed prefix in chars.
+            let lead = raw[..raw.len() - raw.trim_start().len()].chars().count();
+            (raw.trim().to_string(), lead)
         };
         let len = text.chars().count();
         let marks = std::mem::take(&mut self.marks);
         self.marks = marks
             .into_iter()
             .filter_map(|mut m| {
-                m.end = m.end.min(len);
+                m.start = m.start.saturating_sub(lead);
+                m.end = m.end.saturating_sub(lead).min(len);
                 (m.start < m.end).then_some(m)
             })
             .collect();
@@ -235,6 +247,8 @@ struct Builder {
     link: Option<(String, TextBuf)>,
     title: Option<String>,
     in_title: bool,
+    /// Open `svg`/`math` elements: their <title> is not the document title.
+    foreign: usize,
     title_buf: String,
     /// Open `script`/`style`/`head` elements: their text is not content.
     suppress: usize,
@@ -260,6 +274,7 @@ impl Builder {
             link: None,
             title: None,
             in_title: false,
+            foreign: 0,
             title_buf: String::new(),
             suppress: 0,
             lists_open: 0,
@@ -373,6 +388,10 @@ impl Builder {
         let Some(sink) = self.sinks.pop() else {
             return;
         };
+        // A container ended while inline marks were still open (malformed
+        // markup): their offsets are relative to the buffer just closed, so
+        // they must not carry into the next block (F10).
+        self.inline.clear();
         match sink {
             Sink::Para { kind, mut buf } => {
                 let text = buf.finish();
@@ -385,13 +404,22 @@ impl Builder {
                     Sink::Item { buf, .. } | Sink::Cell { buf, .. } => Some(buf),
                     Sink::Para { .. } => None,
                 }) {
+                    if !parent.text.is_empty()
+                        && !parent.text.ends_with(char::is_whitespace)
+                        && !text.starts_with(char::is_whitespace)
+                    {
+                        parent.text.push(' ');
+                        parent.chars += 1;
+                    }
                     let base = parent.chars;
                     let len = text.chars().count();
                     parent.text.push_str(&text);
                     parent.chars += len;
-                    parent
-                        .marks
-                        .extend(crate::document_ast::shift_marks(marks, base, len));
+                    parent.marks.extend(marks.into_iter().map(|mut m| {
+                        m.start += base;
+                        m.end += base;
+                        m
+                    }));
                     return;
                 }
                 match kind {
@@ -531,6 +559,12 @@ impl Builder {
         match lower.as_str() {
             "title" => self.in_title = true,
             "script" | "style" | "head" => self.suppress += 1,
+            // HTML5 lets <body> close <head>/<title> implicitly: without
+            // this, a legal unclosed <head> drops the whole document (F7).
+            "body" => {
+                self.suppress = 0;
+                self.in_title = false;
+            }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let level = lower[1..].parse::<u8>().unwrap_or(1);
                 self.open_para(ParaKind::Heading(level));
@@ -595,6 +629,13 @@ impl Builder {
                     rowspan: span("rowspan"),
                 });
             }
+            _ => self.start_inline_tag(&lower, token),
+        }
+    }
+
+    /// Inline marks, media and line breaks (the non-container start tags).
+    fn start_inline_tag(&mut self, lower: &str, token: &Token<'_>) {
+        match lower {
             "b" | "strong" => self.open_inline(MarkKind::Bold),
             "i" | "em" => self.open_inline(MarkKind::Italic),
             "code" | "kbd" | "samp" | "tt" => self.open_inline(MarkKind::Code),
@@ -612,6 +653,7 @@ impl Builder {
                 }
             }
             "img" => self.image(token),
+            "svg" | "math" => self.foreign += 1,
             "hr" => self.push_block(Block::Note {
                 block_index: 0,
                 text: String::new(),
@@ -636,13 +678,17 @@ impl Builder {
             }
             "title" => {
                 self.in_title = false;
-                let title = self
-                    .title_buf
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                self.title = Some(title);
+                if self.foreign == 0 {
+                    let title = self
+                        .title_buf
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    self.title = Some(title);
+                }
+                self.title_buf.clear();
             }
+            "svg" | "math" => self.foreign = self.foreign.saturating_sub(1),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "section" | "article"
             | "main" | "header" | "footer" | "nav" | "aside" | "figure" | "figcaption" | "dd"
             | "dt" | "blockquote" | "pre" => {
