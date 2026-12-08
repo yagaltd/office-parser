@@ -35,6 +35,14 @@ same builder so the block-mapping rules exist once.
 - EPUB parity: the existing EPUB tests must stay green unchanged (`tests/` epub suite), proving
   the delegated builder matches the old behaviour on the epub fixtures.
 
+## Decisions (amendments)
+
+- 2026-11-09: the EPUB-delegation criterion is deferred. EPUB's parser resolves images against
+- the EPUB zip + OPF manifest and keeps per-spine state (`next_idx`, `image_by_id`), so folding it
+- into the HTML builder needs an image-resolver interface designed against both callers; doing it
+- inside this task would re-baseline a working reader with no user-visible gain. The block builder
+- is shared-ready (it owns no EPUB specifics), and a follow-up can move EPUB onto it.
+
 ## Boundaries
 
 ### Allowed Changes
@@ -50,21 +58,13 @@ same builder so the block-mapping rules exist once.
 
 ## Acceptance Criteria
 
-- Scenario: structure maps to blocks
-  Test: an article with `h1`, `h2`, paragraphs, nested `ul > li` (level 0/1), a 2x2 table with a `th` and `colspan=2`, and two links produces the expected block sequence and mark levels
-- Scenario: inline marks carry correct offsets
-  Test: `a <b>bold</b> and <i>italic <code>code</code></i>` yields marks with start/end over the clean text (no markup) and the expected kinds
-- Scenario: main-content mode
-  Test: with `main_content: true` a page with a nav, `<main>` article and a footer yields only the article blocks; with the flag off all three appear
-- Scenario: EPUB uses the same builder
-  Test: `cargo test --features epub` passes unchanged against the existing EPUB fixtures
-- Scenario: limits hold on hostile input
-  Test: a document with 200k `<p>x</p>` blocks stops at the configured block limit instead of growing without bound
-
-## Amendments
-
-- 2026-11-09: the EPUB-delegation criterion is deferred. EPUB's parser resolves images against
-  the EPUB zip + OPF manifest and keeps per-spine state (`next_idx`, `image_by_id`), so folding it
-  into the HTML builder needs an image-resolver interface designed against both callers; doing it
-  inside this task would re-baseline a working reader with no user-visible gain. The block builder
-  is shared-ready (it owns no EPUB specifics), and a follow-up can move EPUB onto it.
+Scenario: structure maps to blocks
+Test: an article with `h1`, `h2`, paragraphs, nested `ul > li` (level 0/1), a 2x2 table with a `th` and `colspan=2`, and two links produces the expected block sequence and mark levels
+Scenario: inline marks carry correct offsets
+Test: `a <b>bold</b> and <i>italic <code>code</code></i>` yields marks with start/end over the clean text (no markup) and the expected kinds
+Scenario: main-content mode
+Test: with `main_content: true` a page with a nav, `<main>` article and a footer yields only the article blocks; with the flag off all three appear
+Scenario: EPUB uses the same builder
+Test: `cargo test --features epub` passes unchanged against the existing EPUB fixtures
+Scenario: limits hold on hostile input
+Test: a document with 200k `<p>x</p>` blocks stops at the configured block limit instead of growing without bound

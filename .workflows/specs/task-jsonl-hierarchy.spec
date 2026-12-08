@@ -28,6 +28,15 @@ Emit JSONL records that keep the document hierarchy. Hierarchy comes from the `D
   exercises nested headings.
 - Determinism: records are ordered by `block_first`; no HashMap iteration reaches the output.
 
+## Decisions (amendments)
+
+- 2026-11-09: a heading starts a new record only when the current record already has a
+- non-heading block. Consecutive headings therefore merge into the record that follows them
+- (an empty section belongs to its parent), and a merged heading updates the record's `level`.
+- A record that begins AT a heading carries its ANCESTORS as `heading_path`. Scenarios 1 and 3
+- read with that rule: `h1 A / h2 B / p` is one record with path `[]` and level 2, and the next
+- `h2 C / p` is a record with path `["A"]`.
+
 ## Boundaries
 
 ### Allowed Changes
@@ -43,20 +52,11 @@ Emit JSONL records that keep the document hierarchy. Hierarchy comes from the `D
 
 ## Acceptance Criteria
 
-- Scenario: heading path is DOM-derived, not size-derived
-  Test: a document `h1 A / h2 B / p / h2 C` with a target large enough for one record yields records whose `heading_path` is `["A","B"]` for the paragraph under B and `["A","C"]` under C
-- Scenario: a large section repeats its path
-  Test: with a small target, a single `h2` section of many paragraphs yields several records, all with the same `heading_path`, and no record splits a block (`block_first/block_last` cover whole blocks; consecutive records do not overlap)
-- Scenario: small subsections merge upward
-  Test: with a target larger than a parent section, the children merge into one record whose path is the parent's
-- Scenario: CLI writes valid JSONL
-  Test: `office-parser tests/fixtures/html_article.html --format jsonl --chunk-size 200` writes one JSON object per line, each parsing as JSON with the documented fields
-
-## Amendments
-
-- 2026-11-09: a heading starts a new record only when the current record already has a
-  non-heading block. Consecutive headings therefore merge into the record that follows them
-  (an empty section belongs to its parent), and a merged heading updates the record's `level`.
-  A record that begins AT a heading carries its ANCESTORS as `heading_path`. Scenarios 1 and 3
-  read with that rule: `h1 A / h2 B / p` is one record with path `[]` and level 2, and the next
-  `h2 C / p` is a record with path `["A"]`.
+Scenario: heading path is DOM-derived, not size-derived
+Test: a document `h1 A / h2 B / p / h2 C` with a target large enough for one record yields records whose `heading_path` is `["A","B"]` for the paragraph under B and `["A","C"]` under C
+Scenario: a large section repeats its path
+Test: with a small target, a single `h2` section of many paragraphs yields several records, all with the same `heading_path`, and no record splits a block (`block_first/block_last` cover whole blocks; consecutive records do not overlap)
+Scenario: small subsections merge upward
+Test: with a target larger than a parent section, the children merge into one record whose path is the parent's
+Scenario: CLI writes valid JSONL
+Test: `office-parser tests/fixtures/html_article.html --format jsonl --chunk-size 200` writes one JSON object per line, each parsing as JSON with the documented fields

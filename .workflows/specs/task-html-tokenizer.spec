@@ -48,13 +48,13 @@ the HTML reader; everything downstream reuses the existing `Document` AST.
 
 ## Acceptance Criteria
 
-- Scenario: format wiring is symmetric
-  Test: `cargo check --no-default-features --features html` compiles and parsing HTML without the feature returns `Error::FeatureDisabled` (the stub has a test)
-- Scenario: well-formed document
-  Test: headings, paragraphs, emphasis and links tokenize into the expected token sequence
-- Scenario: malformed soup survives
-  Test: `<p>a<p>b<br>c<li>1<li>2<div>unclosed` tokenizes with implicit closes and no error; a `<script>if (a < b) {}</script>` body is one raw text token
-- Scenario: entities and positions
-  Test: `&amp; &#233; &#x1F600; &nbsp; &bogus;` decode to `& é 😀 \u{a0} &bogus;`; the `LineIndex` reports the correct line/column for a tag on line 3
-- Scenario: hostile input is bounded
-  Test: 100k nested `<div>` returns an error (or a truncated document) instead of exhausting memory
+Scenario: format wiring is symmetric
+Test: `cargo check --no-default-features --features html` compiles and parsing HTML without the feature returns `Error::FeatureDisabled` (the stub has a test)
+Scenario: well-formed document
+Test: headings, paragraphs, emphasis and links tokenize into the expected token sequence
+Scenario: malformed soup survives
+Test: `<p>a<p>b<br>c<li>1<li>2<div>unclosed` tokenizes with implicit closes and no error; a `<script>if (a < b) {}</script>` body is one raw text token
+Scenario: entities and positions
+Test: `&amp; &#233; &#x1F600; &nbsp; &bogus;` decode to `& é 😀 \u{a0} &bogus;`; the `LineIndex` reports the correct line/column for a tag on line 3
+Scenario: hostile input is bounded
+Test: 100k nested `<div>` returns an error (or a truncated document) instead of exhausting memory
