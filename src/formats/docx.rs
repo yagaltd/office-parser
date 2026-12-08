@@ -326,7 +326,7 @@ fn extract_body_children_xml(document_xml: &[u8]) -> Result<Vec<(String, Vec<u8>
 
     let mut in_body = false;
     let mut body_depth = 0usize;
-    let mut capturing: Option<(String, Vec<u8>, usize, Vec<u8>)> = None;
+    let mut capturing: Option<(&'static str, Vec<u8>, usize, Vec<u8>)> = None;
     // (kind, bytes, depth, start_tag_name)
 
     loop {
@@ -344,15 +344,17 @@ fn extract_body_children_xml(document_xml: &[u8]) -> Result<Vec<(String, Vec<u8>
 
                     if capturing.is_none() && body_depth == 1 {
                         if ln.as_ref() == b"p" {
-                            let mut v = Vec::with_capacity(4096);
+                            // 256 B covers a typical paragraph; 4096
+                            // over-allocated ~11 MB on a 645 KB document.
+                            let mut v = Vec::with_capacity(256);
                             write_start_tag(&mut v, &e);
-                            capturing = Some(("p".to_string(), v, 1, e.name().as_ref().to_vec()));
+                            capturing = Some(("p", v, 1, e.name().as_ref().to_vec()));
                             buf.clear();
                             continue;
                         } else if ln.as_ref() == b"tbl" {
-                            let mut v = Vec::with_capacity(8192);
+                            let mut v = Vec::with_capacity(1024);
                             write_start_tag(&mut v, &e);
-                            capturing = Some(("tbl".to_string(), v, 1, e.name().as_ref().to_vec()));
+                            capturing = Some(("tbl", v, 1, e.name().as_ref().to_vec()));
                             buf.clear();
                             continue;
                         }
@@ -387,7 +389,7 @@ fn extract_body_children_xml(document_xml: &[u8]) -> Result<Vec<(String, Vec<u8>
                     write_end_tag(&mut v, e.name().as_ref());
                     let depth = depth.saturating_sub(1);
                     if depth == 0 && e.name().as_ref() == name.as_slice() {
-                        out.push((k, v));
+                        out.push((k.to_string(), v));
                         if in_body {
                             body_depth = body_depth.saturating_sub(1);
                         }
@@ -455,6 +457,10 @@ fn parse_paragraph_xml(
     let mut cur_ilvl: Option<u8> = None;
 
     let mut in_hyperlink = false;
+    // Char offset of `out.text`, maintained as text is appended: the previous
+    // `out.text.chars().count()` at every run boundary was O(runs x length)
+    // per paragraph (measured 0.45 ms at 250 runs, 20.4 ms at 2000 runs).
+    let mut text_chars = 0usize;
     // Inline-run styling tracking (bold/italic/strike) + link ranges.
     let mut in_rpr = false;
     let mut run_bold = false;
@@ -490,7 +496,7 @@ fn parse_paragraph_xml(
                     in_t = true;
                 }
                 if ln.as_ref() == b"r" {
-                    run_start_char = out.text.chars().count();
+                    run_start_char = text_chars;
                     run_bold = false;
                     run_italic = false;
                     run_strike = false;
@@ -518,7 +524,7 @@ fn parse_paragraph_xml(
                 }
                 if ln.as_ref() == b"hyperlink" {
                     in_hyperlink = true;
-                    link_start_char = out.text.chars().count();
+                    link_start_char = text_chars;
                     cur_hyperlink_rid = attr_val(&e, b"id");
                     cur_hyperlink_text.clear();
                 }
@@ -549,12 +555,14 @@ fn parse_paragraph_xml(
                 }
                 if ln.as_ref() == b"tab" {
                     out.text.push('\t');
+                    text_chars += 1;
                     if in_hyperlink {
                         cur_hyperlink_text.push('\t');
                     }
                 }
                 if ln.as_ref() == b"br" || ln.as_ref() == b"cr" {
                     out.text.push('\n');
+                    text_chars += 1;
                     if in_hyperlink {
                         cur_hyperlink_text.push('\n');
                     }
@@ -590,6 +598,7 @@ fn parse_paragraph_xml(
                 }
                 if in_t {
                     let t = e.decode().map_err(|ee| anyhow!("docx text decode: {ee}"))?;
+                    text_chars += t.chars().count();
                     out.text.push_str(&t);
                     if in_hyperlink {
                         cur_hyperlink_text.push_str(&t);
@@ -611,7 +620,7 @@ fn parse_paragraph_xml(
 
                 if ln.as_ref() == b"t" {
                     in_t = false;
-                    let end_char = out.text.chars().count();
+                    let end_char = text_chars;
                     if end_char > run_start_char && (run_bold || run_italic || run_strike) {
                         let mut push_mark = |kind| {
                             out.marks.push(InlineMark {
@@ -637,7 +646,7 @@ fn parse_paragraph_xml(
                 }
                 if ln.as_ref() == b"hyperlink" {
                     in_hyperlink = false;
-                    let end_char = out.text.chars().count();
+                    let end_char = text_chars;
                     if let Some(rid) = cur_hyperlink_rid.take() {
                         if end_char > link_start_char && !rid.is_empty() {
                             out.link_ranges

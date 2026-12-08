@@ -1,4 +1,4 @@
-use crate::document_ast::{Block, Cell};
+use crate::document_ast::{Block, Cell, ListItem};
 use crate::{Document, Result};
 use base64::Engine;
 
@@ -282,8 +282,225 @@ pub fn to_json(doc: &Document) -> Result<String> {
 }
 
 pub fn to_json_with_options(doc: &Document, opts: JsonRenderOptions) -> Result<String> {
-    let v = to_json_value_with_options(doc, opts);
-    serde_json::to_string_pretty(&v).map_err(|e| crate::Error::Render(e.into()))
+    // Direct AST -> JSON: `to_json_value` + `to_string_pretty` allocated the
+    // whole Value tree first (118,857 allocations for a 697 KB document,
+    // 4.4 ms of a 11 ms run). The views below emit the identical shape with
+    // zero intermediate tree; `json_views_match_value_shape` locks them to
+    // `to_json_value_with_options`.
+    serde_json::to_string_pretty(&JsonDocView { doc, opts })
+        .map_err(|e| crate::Error::Render(e.into()))
+}
+
+struct JsonDocView<'a> {
+    doc: &'a Document,
+    opts: JsonRenderOptions,
+}
+
+impl serde::Serialize for JsonDocView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut root = s.serialize_map(Some(4))?;
+        root.serialize_entry("schema_version", &1)?;
+        root.serialize_entry("metadata", &JsonMetadataView(&self.doc.metadata))?;
+        root.serialize_entry("blocks", &JsonBlocksView(&self.doc.blocks))?;
+        root.serialize_entry("images", &JsonImagesView(&self.doc.images, self.opts))?;
+        root.end()
+    }
+}
+
+struct JsonMetadataView<'a>(&'a crate::document::DocumentMetadata);
+
+impl serde::Serialize for JsonMetadataView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let m = self.0;
+        let mut o = s.serialize_map(Some(7))?;
+        o.serialize_entry("format", m.format.as_str())?;
+        o.serialize_entry("title", &m.title)?;
+        o.serialize_entry("page_count", &m.page_count)?;
+        o.serialize_entry("slide_count", &m.slide_count)?;
+        o.serialize_entry("pdf_text_quality", &m.pdf_text_quality)?;
+        o.serialize_entry("page_quality", &m.page_quality)?;
+        o.serialize_entry("extra", &m.extra)?;
+        o.end()
+    }
+}
+
+struct JsonBlocksView<'a>(&'a [Block]);
+
+impl serde::Serialize for JsonBlocksView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for b in self.0 {
+            seq.serialize_element(&JsonBlockView(b))?;
+        }
+        seq.end()
+    }
+}
+
+struct JsonBlockView<'a>(&'a Block);
+
+impl serde::Serialize for JsonBlockView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self.0 {
+            Block::Heading {
+                level, text, marks, ..
+            } => {
+                let mut o = s.serialize_map(Some(4))?;
+                o.serialize_entry("type", "heading")?;
+                o.serialize_entry("level", level)?;
+                o.serialize_entry("text", text)?;
+                o.serialize_entry("marks", marks)?;
+                o.end()
+            }
+            Block::Paragraph { text, marks, .. } => {
+                let mut o = s.serialize_map(Some(3))?;
+                o.serialize_entry("type", "paragraph")?;
+                o.serialize_entry("text", text)?;
+                o.serialize_entry("marks", marks)?;
+                o.end()
+            }
+            Block::List { ordered, items, .. } => {
+                let mut o = s.serialize_map(Some(3))?;
+                o.serialize_entry("type", "list")?;
+                o.serialize_entry("ordered", ordered)?;
+                o.serialize_entry("items", &JsonListItemsView(items))?;
+                o.end()
+            }
+            Block::Table { rows, .. } => {
+                let mut o = s.serialize_map(Some(2))?;
+                o.serialize_entry("type", "table")?;
+                o.serialize_entry("rows", &JsonTableRowsView(rows))?;
+                o.end()
+            }
+            Block::Image {
+                id,
+                content_type,
+                alt,
+                ..
+            } => {
+                let mut o = s.serialize_map(Some(4))?;
+                o.serialize_entry("type", "image")?;
+                o.serialize_entry("id", id)?;
+                o.serialize_entry("mime", content_type)?;
+                o.serialize_entry("alt", alt)?;
+                o.end()
+            }
+            Block::Link { url, text, .. } => {
+                let mut o = s.serialize_map(Some(3))?;
+                o.serialize_entry("type", "link")?;
+                o.serialize_entry("url", url)?;
+                o.serialize_entry("text", text)?;
+                o.end()
+            }
+            Block::Note { text, marks, .. } => {
+                let mut o = s.serialize_map(Some(3))?;
+                o.serialize_entry("type", "note")?;
+                o.serialize_entry("text", text)?;
+                o.serialize_entry("marks", marks)?;
+                o.end()
+            }
+        }
+    }
+}
+
+struct JsonListItemsView<'a>(&'a [ListItem]);
+
+impl serde::Serialize for JsonListItemsView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for it in self.0 {
+            seq.serialize_element(&JsonListItemView(it))?;
+        }
+        seq.end()
+    }
+}
+
+struct JsonListItemView<'a>(&'a ListItem);
+
+impl serde::Serialize for JsonListItemView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut o = s.serialize_map(Some(2))?;
+        o.serialize_entry("level", &self.0.level)?;
+        o.serialize_entry("text", &self.0.text)?;
+        o.end()
+    }
+}
+
+struct JsonTableRowsView<'a>(&'a [Vec<Cell>]);
+
+impl serde::Serialize for JsonTableRowsView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for row in self.0 {
+            seq.serialize_element(&JsonTableRowView(row))?;
+        }
+        seq.end()
+    }
+}
+
+struct JsonTableRowView<'a>(&'a [Cell]);
+
+impl serde::Serialize for JsonTableRowView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for c in self.0 {
+            seq.serialize_element(&JsonCellView(c))?;
+        }
+        seq.end()
+    }
+}
+
+struct JsonCellView<'a>(&'a Cell);
+
+impl serde::Serialize for JsonCellView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut o = s.serialize_map(Some(3))?;
+        o.serialize_entry("text", &self.0.text)?;
+        o.serialize_entry("colspan", &self.0.colspan)?;
+        o.serialize_entry("rowspan", &self.0.rowspan)?;
+        o.end()
+    }
+}
+
+struct JsonImagesView<'a>(&'a [crate::document::ExtractedImage], JsonRenderOptions);
+
+impl serde::Serialize for JsonImagesView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for img in self.0 {
+            seq.serialize_element(&JsonImageView(img, self.1))?;
+        }
+        seq.end()
+    }
+}
+
+struct JsonImageView<'a>(&'a crate::document::ExtractedImage, JsonRenderOptions);
+
+impl serde::Serialize for JsonImageView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let img = self.0;
+        let with_bytes = self.1.include_image_bytes;
+        let mut o = s.serialize_map(Some(if with_bytes { 5 } else { 4 }))?;
+        o.serialize_entry("id", &img.id)?;
+        o.serialize_entry("mime", &img.mime_type)?;
+        o.serialize_entry("filename", &img.filename)?;
+        o.serialize_entry("source_ref", &img.source_ref)?;
+        if with_bytes {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
+            o.serialize_entry("bytes_b64", &b64)?;
+        }
+        o.end()
+    }
 }
 
 #[must_use]
@@ -358,6 +575,106 @@ mod tests {
     use super::{JsonRenderOptions, to_json_value, to_json_value_with_options};
     use crate::Document;
     use crate::document::{DocumentMetadata, ExtractedImage, Format};
+
+    /// The direct writer must be byte-identical to the Value path it
+    /// replaces: same shape, same key order, same pretty formatting.
+    #[test]
+    fn json_views_match_value_shape() {
+        use crate::document_ast::{Block, Cell, InlineMark, ListItem, MarkKind, SourceSpan};
+        let doc = Document {
+            blocks: vec![
+                Block::Heading {
+                    block_index: 0,
+                    level: 2,
+                    text: "H".into(),
+                    marks: vec![],
+                    source: SourceSpan::default(),
+                },
+                Block::Paragraph {
+                    block_index: 1,
+                    text: "P".into(),
+                    marks: vec![InlineMark {
+                        kind: MarkKind::Bold,
+                        start: 0,
+                        end: 1,
+                    }],
+                    source: SourceSpan::default(),
+                },
+                Block::List {
+                    block_index: 2,
+                    ordered: true,
+                    items: vec![ListItem {
+                        level: 0,
+                        text: "a".into(),
+                        marks: vec![],
+                        source: SourceSpan::default(),
+                    }],
+                    source: SourceSpan::default(),
+                },
+                Block::Table {
+                    block_index: 3,
+                    rows: vec![vec![Cell {
+                        text: "c".into(),
+                        colspan: 1,
+                        rowspan: 2,
+                    }]],
+                    widths: vec![],
+                    source: SourceSpan::default(),
+                },
+                Block::Image {
+                    block_index: 4,
+                    id: "sha256:x".into(),
+                    filename: Some("asset/i.png".into()),
+                    content_type: Some("image/png".into()),
+                    alt: Some("a".into()),
+                    source: SourceSpan::default(),
+                },
+                Block::Link {
+                    block_index: 5,
+                    url: "https://e".into(),
+                    text: Some("t".into()),
+                    kind: crate::document_ast::LinkKind::Web,
+                    source: SourceSpan::default(),
+                },
+                Block::Note {
+                    block_index: 6,
+                    text: "n".into(),
+                    marks: vec![],
+                    source: SourceSpan::default(),
+                },
+            ],
+            images: vec![ExtractedImage {
+                bytes: vec![1, 2, 3],
+                mime_type: "image/png".into(),
+                filename: Some("asset/i.png".into()),
+                source_ref: None,
+                id: "sha256:x".into(),
+                description: None,
+            }],
+            metadata: DocumentMetadata {
+                format: Format::Pdf,
+                title: Some("T".into()),
+                page_count: Some(2),
+                slide_count: None,
+                pdf_text_quality: None,
+                page_quality: None,
+                extra: serde_json::json!({"k": 1}),
+            },
+        };
+        for opts in [
+            JsonRenderOptions {
+                include_image_bytes: true,
+            },
+            JsonRenderOptions {
+                include_image_bytes: false,
+            },
+        ] {
+            let direct = super::to_json_with_options(&doc, opts).expect("direct");
+            let via_value = serde_json::to_string_pretty(&to_json_value_with_options(&doc, opts))
+                .expect("value");
+            assert_eq!(direct, via_value);
+        }
+    }
 
     #[test]
     fn json_render_includes_image_bytes_by_default() {

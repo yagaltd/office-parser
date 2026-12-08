@@ -1,5 +1,23 @@
 ## Unreleased
 
+### Performance: allocation-bound DOCX parse and JSON render
+
+- `parse_paragraph_xml` no longer recounts the paragraph at every run
+  boundary (`out.text.chars().count()` was O(runs × length) per
+  paragraph): the char offset is maintained as text is appended, the
+  same offset-based model the vendored hayro stack uses. Measured on a
+  synthetic 2000-run paragraph: **20.4 ms → 1.05 ms** (19×), now linear
+  in run count (0.16 / 0.31 / 0.60 / 1.05 ms at 250 / 500 / 1000 / 2000).
+- `render::to_json_with_options` streams the AST straight into JSON
+  instead of building a `serde_json::Value` tree first: **4.45 ms →
+  0.69 ms** and **118,871 → 15 allocations** for a 697 KB document. The
+  CLI now uses it. `to_json_value` is unchanged; a new test locks the two
+  to byte-identical output.
+- The DOCX body extractor sizes its per-paragraph buffers from the actual
+  content (peak parse allocation 22.9 MB → 9.5 MB on a 645 KB document).
+- Verified byte-identical CLI output for every fixture in markdown and
+  JSON before/after.
+
 ### Review follow-up (post-20261108-002): renderer contract, budget unification, lints
 
 - `render_pages_png_opts` takes `RenderBudget` (`Clamped` / `Full`) instead

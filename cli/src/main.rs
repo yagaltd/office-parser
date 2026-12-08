@@ -293,13 +293,13 @@ fn run(args: Args) -> Result<()> {
             }
         }
         OutputFormat::Json => {
-            let v = office_parser::render::to_json_value_with_options(
+            let s = office_parser::render::to_json_with_options(
                 &doc,
                 office_parser::render::JsonRenderOptions {
                     include_image_bytes: !args.json_no_image_bytes,
                 },
-            );
-            let s = serde_json::to_string_pretty(&v).context("serialize json")?;
+            )
+            .context("serialize json")?;
             std::fs::write(&out_path, s)
                 .with_context(|| format!("write {}", out_path.display()))?;
             if let Some(pages) = &page_docs {
